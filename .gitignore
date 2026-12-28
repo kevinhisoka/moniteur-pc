@@ -1,0 +1,6 @@
+*
+!.gitignore
+!README.md
+!Moniteur.cs
+!app.manifest
+!compiler.cmd
