@@ -16,7 +16,7 @@ using LibreHardwareMonitor.Hardware;
 
 [assembly: AssemblyTitle("Moniteur PC")]
 [assembly: AssemblyProduct("Moniteur PC")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
 
 // Une valeur null signifie « mesure indisponible » ; elle s'affiche « — ».
 class Mesure
@@ -475,6 +475,7 @@ class Widget : Form
     }
 
     // Windows ignore la clé Run pour un programme admin : dans ce cas, une tâche planifiée la remplace.
+    // shortcut: la tâche vise le compte qui donne les droits admin, à revoir pour un compte Windows standard
     public static void ReglerDemarrage(bool actif, string exe)
     {
         using (RegistryKey r = Registry.CurrentUser.CreateSubKey(CleDemarrage))
@@ -672,8 +673,7 @@ static class Installation
             if (r.GetValue("SansInstallation") != null) return false;
             DialogResult choix = MessageBox.Show(
                 "Installer Moniteur PC sur cet ordinateur ?\n\n"
-                + "Oui : copie le programme dans Program Files, installe le pilote PawnIO pour lire les températures précises, "
-                + "et lance le widget à chaque démarrage de Windows.\n"
+                + "Oui : copie le programme dans Program Files, et télécharge puis installe le pilote PawnIO pour lire les températures précises.\n"
                 + "PawnIO accède directement au matériel : certains antivirus ou anti-triches de jeux peuvent le refuser.\n\n"
                 + "Non : lance seulement le widget, sans rien installer.",
                 "Moniteur PC", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
@@ -693,18 +693,15 @@ static class Installation
         catch (System.ComponentModel.Win32Exception) { return false; } // demande de droits refusée
     }
 
-    // shortcut: le démarrage automatique vise le compte qui donne les droits admin, à revoir pour un compte Windows standard
     public static int Installer()
     {
         try
         {
             FermerAutres();
-            bool premiere = !File.Exists(Exe);
             Directory.CreateDirectory(Dossier);
             if (!EstInstalle) File.Copy(Application.ExecutablePath, Exe, true);
             DeleteFile(Exe + ":Zone.Identifier"); // évite l'avertissement « fichier venant d'Internet » à chaque lancement
             string probleme = InstallerPilote();
-            if (premiere) Widget.ReglerDemarrage(true, Exe);
             CreerRaccourci();
             using (RegistryKey r = Registry.LocalMachine.CreateSubKey(CleProgramme))
             {
@@ -738,7 +735,7 @@ static class Installation
             using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
                 if (BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(f))).Replace("-", "") != Sha256Pilote)
                     return "Le pilote PawnIO téléchargé n'est pas celui attendu : il n'a pas été installé.";
-            using (Process p = Process.Start(new ProcessStartInfo(f, "-install -silent") { UseShellExecute = false }))
+            using (Process p = Process.Start(new ProcessStartInfo(f, "-install") { UseShellExecute = false }))
             {
                 p.WaitForExit();
                 if (p.ExitCode == 3010) return "Redémarre le PC pour finir l'installation du pilote PawnIO.";

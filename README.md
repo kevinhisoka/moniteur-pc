@@ -4,20 +4,22 @@ Petit widget Windows qui affiche la charge et la température du processeur, des
 
 ## Installation
 
-1. Télécharge **[Moniteur.exe](https://github.com/kevinhisoka/moniteur-pc/releases/download/v1.0.0-beta/Moniteur.exe)**.
-2. Lance-le, réponds **Oui**, puis accepte la demande de droits de Windows.
+1. Télécharge **[Moniteur.exe](https://github.com/kevinhisoka/moniteur-pc/releases/download/v1.0.1-beta/Moniteur.exe)**.
+2. Lance-le et réponds **Oui**, puis accepte la demande de droits de Windows et suis l'installation du pilote PawnIO.
 
-C'est tout. Le widget s'affiche en haut à droite et revient à chaque démarrage.
+Le widget s'affiche en haut à droite. Pour l'utiliser sans rien installer, réponds **Non**.
 
-Si Windows affiche « Windows a protégé votre ordinateur », clique sur **Informations complémentaires**, puis **Exécuter quand même** : le programme n'est pas signé.
+Si Windows affiche « Windows a protégé votre ordinateur », clique sur **Informations complémentaires**, puis **Exécuter quand même** : le programme n'est pas signé. Si ton antivirus signale le fichier comme une menace, n'ignore pas l'alerte : [signale-la ici](https://github.com/kevinhisoka/moniteur-pc/issues).
 
 Il faut Windows 10 ou 11 en 64 bits, et Internet pendant l'installation.
 
 ### Ce que fait l'installation
 
 - Elle copie le programme dans `C:\Program Files\Moniteur PC`.
-- Elle télécharge le pilote [PawnIO](https://github.com/namazso/PawnIO.Setup/releases) depuis son site officiel, vérifie son empreinte, puis l'installe. C'est lui qui permet de lire les températures précises.
-- Elle ajoute un raccourci dans le menu Démarrer et lance le widget à chaque démarrage, avec les droits administrateur.
+- Elle télécharge le pilote [PawnIO](https://github.com/namazso/PawnIO.Setup/releases) depuis son site officiel, vérifie son empreinte, puis lance son installation. C'est lui qui permet de lire les températures précises.
+- Elle ajoute un raccourci dans le menu Démarrer.
+
+Le widget ne se lance pas avec Windows, sauf si tu coches **Lancer au démarrage de Windows** par clic droit.
 
 PawnIO accède directement au matériel : certains antivirus ou anti-triches de jeux peuvent le refuser. Dans ce cas, réponds **Non** au premier lancement : le widget marche sans rien installer, avec des mesures moins complètes.
 
@@ -35,7 +37,7 @@ PawnIO accède directement au matériel : certains antivirus ou anti-triches de 
 | orange, puis rouge | composant chaud, puis très chaud |
 
 - **GPU intégré :** la ligne n'apparaît que pour les processeurs AMD avec puce graphique intégrée.
-- **RAM :** la température demande des barrettes équipées d'un capteur, presque toujours en DDR5, parfois en DDR4.
+- **RAM :** la température demande des barrettes équipées d'un capteur, presque toujours en DDR5, parfois en DDR4. Sur certains portables, ce capteur existe mais reste inaccessible.
 - **SSD :** seul le premier disque est lu.
 
 ## Désinstallation
