@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
@@ -12,6 +14,10 @@ using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 using LibreHardwareMonitor.Hardware;
 
+[assembly: AssemblyTitle("Moniteur PC")]
+[assembly: AssemblyProduct("Moniteur PC")]
+[assembly: AssemblyVersion("1.0.0.0")]
+
 // Une valeur null signifie « mesure indisponible » ; elle s'affiche « — ».
 class Mesure
 {
@@ -24,35 +30,57 @@ class Mesure
     public Mesure Copie() { return (Mesure)MemberwiseClone(); }
 }
 
-// Lecture précise par LibreHardwareMonitor. Demande le dossier « capteurs », le pilote PawnIO et les droits admin.
+// Lecture précise par LibreHardwareMonitor. Demande le pilote PawnIO et les droits admin.
 class CapteurPrecis
 {
-    public static readonly string Dossier = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "capteurs");
-    readonly Computer pc = new Computer { IsCpuEnabled = true };
+    readonly Computer pc = new Computer { IsCpuEnabled = true, IsMemoryEnabled = true };
+    public double? Cpu, Ram;
 
     public CapteurPrecis() { pc.Open(); }
     public void Fermer() { pc.Close(); }
 
-    public double? Lire()
+    public void Lire()
     {
-        double? max = null;
+        Cpu = Ram = null;
+        bool puce = false; // Cpu contient la température de la puce entière, pas celle d'un cœur
         foreach (IHardware h in pc.Hardware)
         {
             h.Update();
             foreach (ISensor c in h.Sensors)
             {
-                if (c.SensorType != SensorType.Temperature || !(c.Value > 0) || c.Name.Contains("Distance")) continue;
-                if (c.Name == "CPU Package" || c.Name.StartsWith("Core (T")) return c.Value; // Intel, puis AMD
-                if (max == null || c.Value > max) max = c.Value;
+                if (c.SensorType != SensorType.Temperature || !(c.Value > 0)) continue;
+                if (h.HardwareType == HardwareType.Memory)
+                {
+                    // Les limites de la barrette sont aussi exposées comme des températures.
+                    if (c.Name.StartsWith("DIMM #") && !(Ram >= c.Value)) Ram = c.Value;
+                }
+                else if (h.HardwareType == HardwareType.Cpu && !puce && !c.Name.Contains("Distance"))
+                {
+                    puce = c.Name == "CPU Package" || c.Name.StartsWith("Core (T"); // Intel, puis AMD
+                    if (puce || !(Cpu >= c.Value)) Cpu = c.Value;
+                }
             }
         }
-        return max;
     }
 
+    static readonly Dictionary<string, Assembly> chargees = new Dictionary<string, Assembly>();
+
+    // Les DLL sont rangées dans l'exe ; une DLL chargée deux fois donnerait des types incompatibles.
     public static Assembly Resoudre(object source, ResolveEventArgs e)
     {
-        string f = Path.Combine(Dossier, new AssemblyName(e.Name).Name + ".dll");
-        return File.Exists(f) ? Assembly.UnsafeLoadFrom(f) : null; // accepte des DLL marquées « venant d'Internet »
+        string nom = new AssemblyName(e.Name).Name + ".dll";
+        lock (chargees)
+        {
+            Assembly a;
+            if (chargees.TryGetValue(nom, out a)) return a;
+            using (Stream f = Assembly.GetExecutingAssembly().GetManifestResourceStream(nom))
+            {
+                if (f == null) return null;
+                byte[] o = new byte[f.Length];
+                f.Read(o, 0, o.Length);
+                return chargees[nom] = Assembly.Load(o);
+            }
+        }
     }
 }
 
@@ -61,7 +89,7 @@ class Capteurs
     public readonly Mesure Cpu = new Mesure { Nom = "CPU", Chaud = 85, Critique = 95 };
     public readonly Mesure Gpu = new Mesure { Nom = "GPU NVIDIA", Chaud = 78, Critique = 87 };
     public readonly Mesure GpuIntegre = new Mesure { Nom = "GPU intégré", Chaud = 85, Critique = 95 };
-    public readonly Mesure Ram = new Mesure { Nom = "RAM" };
+    public readonly Mesure Ram = new Mesure { Nom = "RAM", Chaud = 70, Critique = 85 };
     public readonly Mesure Ssd = new Mesure { Nom = "SSD", Chaud = 70, Critique = 80 };
 
     long idle0, total0, dIdle0, dTemps0;
@@ -101,31 +129,37 @@ class Capteurs
             total0 = total;
         }
         LireAmd();
-        if (Cpu.Temp == null && essaisPrecis > 0) Cpu.Temp = TempPrecise();
+        tempRam = null;
+        if (essaisPrecis > 0 && Widget.Admin) LirePrecis();
         Cpu.Approx = Cpu.Temp == null;
         if (Cpu.Approx) Cpu.Temp = TempWindows();
     }
 
+    const int ESSAIS = 15; // la détection des barrettes peut prendre une dizaine de secondes
     object precis;
-    int essaisPrecis = File.Exists(Path.Combine(CapteurPrecis.Dossier, "LibreHardwareMonitorLib.dll")) ? 5 : 0;
+    int essaisPrecis = ESSAIS;
+    double? tempRam;
 
     // Méthode à part : la bibliothèque n'est chargée que si on arrive ici.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    double? TempPrecise()
+    void LirePrecis()
     {
         try
         {
             if (precis == null) precis = new CapteurPrecis();
-            double? t = ((CapteurPrecis)precis).Lire();
-            if (t != null) { essaisPrecis = 5; return t; }
-            if (--essaisPrecis == 0) ((CapteurPrecis)precis).Fermer(); // pilote ou droits absents
+            CapteurPrecis p = (CapteurPrecis)precis;
+            p.Lire();
+            tempRam = p.Ram;
+            bool utile = p.Ram != null || (Cpu.Temp == null && p.Cpu != null);
+            if (Cpu.Temp == null) Cpu.Temp = p.Cpu;
+            if (utile) essaisPrecis = ESSAIS;
+            else if (--essaisPrecis == 0) p.Fermer(); // pilote ou droits absents
         }
         catch (Exception ex) // bibliothèque externe facultative : le widget doit continuer sans elle
         {
             Console.WriteLine("Capteur précis : " + ex.Message);
             essaisPrecis = 0;
         }
-        return null;
     }
 
     IntPtr pdh, compteur;
@@ -240,6 +274,7 @@ class Capteurs
     {
         Memoire m = new Memoire();
         m.Taille = (uint)Marshal.SizeOf(typeof(Memoire));
+        Ram.Temp = tempRam;
         Ram.Charge = null;
         Ram.Texte = null;
         if (!GlobalMemoryStatusEx(ref m)) return;
@@ -326,7 +361,7 @@ class Capteurs
 
 class Widget : Form
 {
-    const string CleReglages = @"Software\MoniteurPC";
+    public const string CleReglages = @"Software\MoniteurPC";
     const string CleDemarrage = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string NomDemarrage = "MoniteurPC";
 
@@ -415,58 +450,56 @@ class Widget : Form
 
         ToolStripMenuItem auto = new ToolStripMenuItem("Lancer au démarrage de Windows") { CheckOnClick = true };
         auto.Checked = AuDemarrage();
-        if (auto.Checked) ReglerDemarrage(true); // suit le fichier si l'utilisateur l'a déplacé
-        auto.CheckedChanged += delegate { ReglerDemarrage(auto.Checked); };
+        if (auto.Checked && !Admin) ReglerDemarrage(true, Application.ExecutablePath); // suit le fichier si l'utilisateur l'a déplacé
+        auto.CheckedChanged += delegate { ReglerDemarrage(auto.Checked, Application.ExecutablePath); };
 
         ContextMenuStrip = new ContextMenuStrip();
         ContextMenuStrip.Items.Add(plan);
         ContextMenuStrip.Items.Add(auto);
-        if (!Admin && Directory.Exists(CapteurPrecis.Dossier))
-            ContextMenuStrip.Items.Add("Relancer en administrateur (température précise)", null, delegate { RelancerAdmin(); });
+        if (Installation.EstInstalle)
+            ContextMenuStrip.Items.Add("Désinstaller…", null, delegate { Installation.Relancer("--desinstaller"); });
+        else
+            ContextMenuStrip.Items.Add("Installer…", null, delegate { Installation.Relancer("--installer"); });
         ContextMenuStrip.Items.Add(new ToolStripSeparator());
         ContextMenuStrip.Items.Add("Quitter", null, delegate { Close(); });
     }
 
-    static readonly bool Admin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+    public static readonly bool Admin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
 
-    void RelancerAdmin()
-    {
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath) { Verb = "runas", UseShellExecute = true });
-            Close();
-        }
-        catch (System.ComponentModel.Win32Exception) { } // demande de droits refusée : on reste ouvert
-    }
+    static bool TacheExiste { get { return File.Exists(Path.Combine(Environment.SystemDirectory, @"Tasks\" + NomDemarrage)); } }
 
     static bool AuDemarrage()
     {
-        if (Admin && File.Exists(Path.Combine(Environment.SystemDirectory, @"Tasks\" + NomDemarrage))) return true;
+        if (Admin && TacheExiste) return true;
         using (RegistryKey r = Registry.CurrentUser.OpenSubKey(CleDemarrage)) return r != null && r.GetValue(NomDemarrage) != null;
     }
 
     // Windows ignore la clé Run pour un programme admin : dans ce cas, une tâche planifiée la remplace.
-    static void ReglerDemarrage(bool actif)
+    public static void ReglerDemarrage(bool actif, string exe)
     {
         using (RegistryKey r = Registry.CurrentUser.CreateSubKey(CleDemarrage))
         {
-            if (actif && !Admin) r.SetValue(NomDemarrage, "\"" + Application.ExecutablePath + "\"");
+            if (actif && !Admin) r.SetValue(NomDemarrage, "\"" + exe + "\"");
             else r.DeleteValue(NomDemarrage, false);
         }
         if (!Admin) return;
-        if (!actif) { Schtasks("/delete /f /tn " + NomDemarrage); return; }
+        if (!actif)
+        {
+            if (TacheExiste) Schtasks("/delete /f /tn " + NomDemarrage);
+            return;
+        }
         string f = Path.GetTempFileName();
-        File.WriteAllText(f, TacheXml(Application.ExecutablePath, WindowsIdentity.GetCurrent().Name), System.Text.Encoding.Unicode);
+        File.WriteAllText(f, TacheXml(exe, WindowsIdentity.GetCurrent().Name), System.Text.Encoding.Unicode);
         Schtasks("/create /f /tn " + NomDemarrage + " /xml \"" + f + "\"");
         File.Delete(f);
     }
 
     static void Schtasks(string arguments)
     {
-        System.Diagnostics.ProcessStartInfo i = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), arguments);
+        ProcessStartInfo i = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), arguments);
         i.UseShellExecute = false;
         i.CreateNoWindow = true;
-        using (System.Diagnostics.Process p = System.Diagnostics.Process.Start(i))
+        using (Process p = Process.Start(i))
         {
             p.WaitForExit();
             if (p.ExitCode != 0) MessageBox.Show("Le démarrage automatique n'a pas pu être réglé.", "Moniteur PC");
@@ -531,7 +564,9 @@ class Widget : Form
                 Barre(g, rail, c);
             }
 
-            Ecrire(g, m.Charge == null ? "—" : m.Charge.Value.ToString("0") + " %", normal, Clair, P(200), y, P(50), TextFormatFlags.Right);
+            // RAM avec température : les Go prennent la place du pourcentage, déjà visible sur la barre.
+            string milieu = m.Temp != null && m.Texte != null ? m.Texte : m.Charge == null ? "—" : m.Charge.Value.ToString("0") + " %";
+            Ecrire(g, milieu, normal, Clair, P(200), y, P(50), TextFormatFlags.Right);
             string droite = m.Temp != null ? (m.Approx ? "~" : "") + m.Temp.Value.ToString("0") + " °C" : m.Texte ?? "—";
             Ecrire(g, droite, m.Temp != null ? gras : normal, m.Temp == null ? Gris : c == Jaune ? Clair : c, P(250), y, P(62), TextFormatFlags.Right);
             y += P(26);
@@ -579,7 +614,7 @@ class Widget : Form
         for (int i = 0; i < 3; i++)
         {
             Thread.Sleep(1000);
-            System.Diagnostics.Stopwatch t = System.Diagnostics.Stopwatch.StartNew();
+            Stopwatch t = Stopwatch.StartNew();
             c.Lire();
             Console.WriteLine("Lecture en " + t.ElapsedMilliseconds + " ms");
             foreach (Mesure m in c.Toutes)
@@ -598,6 +633,10 @@ class Widget : Form
     {
         AppDomain.CurrentDomain.AssemblyResolve += CapteurPrecis.Resoudre;
         if (args.Length == 1 && args[0] == "--test") return Tester();
+        if (args.Length == 1 && args[0] == "--installer") return Installation.Installer();
+        if (args.Length == 1 && args[0] == "--desinstaller") return Installation.Desinstaller();
+        Application.EnableVisualStyles();
+        if (Installation.EstInstalle ? !Admin && Installation.Relancer("") : Installation.Proposer()) return 0;
         try
         {
             using (Mutex unique = new Mutex(false, @"Local\MoniteurPC"))
@@ -605,11 +644,163 @@ class Widget : Form
                 // Attend un peu : lors d'un passage en administrateur, l'ancienne fenêtre se ferme.
                 try { if (!unique.WaitOne(3000)) return 0; }
                 catch (AbandonedMutexException) { }
-                Application.EnableVisualStyles();
                 Application.Run(new Widget());
             }
         }
         catch (UnauthorizedAccessException) { } // déjà ouvert en administrateur
         return 0;
     }
+}
+
+static class Installation
+{
+    static readonly string Dossier = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Moniteur PC");
+    static readonly string Exe = Path.Combine(Dossier, "Moniteur.exe");
+    static readonly string Raccourci = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "Moniteur PC.lnk");
+    const string CleProgramme = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\MoniteurPC";
+    const string ClePilote = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO";
+    const string UrlPilote = "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe";
+    const string Sha256Pilote = "1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032";
+
+    public static bool EstInstalle { get { return string.Equals(Application.ExecutablePath, Exe, StringComparison.OrdinalIgnoreCase); } }
+
+    // Vrai si l'installation prend le relais.
+    public static bool Proposer()
+    {
+        using (RegistryKey r = Registry.CurrentUser.CreateSubKey(Widget.CleReglages))
+        {
+            if (r.GetValue("SansInstallation") != null) return false;
+            DialogResult choix = MessageBox.Show(
+                "Installer Moniteur PC sur cet ordinateur ?\n\n"
+                + "Oui : copie le programme dans Program Files, installe le pilote PawnIO pour lire les températures précises, "
+                + "et lance le widget à chaque démarrage de Windows.\n"
+                + "PawnIO accède directement au matériel : certains antivirus ou anti-triches de jeux peuvent le refuser.\n\n"
+                + "Non : lance seulement le widget, sans rien installer.",
+                "Moniteur PC", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (choix == DialogResult.Yes) return Relancer("--installer");
+            r.SetValue("SansInstallation", 1);
+            return false;
+        }
+    }
+
+    public static bool Relancer(string argument)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(Application.ExecutablePath, argument) { Verb = "runas", UseShellExecute = true });
+            return true;
+        }
+        catch (System.ComponentModel.Win32Exception) { return false; } // demande de droits refusée
+    }
+
+    // shortcut: le démarrage automatique vise le compte qui donne les droits admin, à revoir pour un compte Windows standard
+    public static int Installer()
+    {
+        try
+        {
+            FermerAutres();
+            bool premiere = !File.Exists(Exe);
+            Directory.CreateDirectory(Dossier);
+            if (!EstInstalle) File.Copy(Application.ExecutablePath, Exe, true);
+            DeleteFile(Exe + ":Zone.Identifier"); // évite l'avertissement « fichier venant d'Internet » à chaque lancement
+            string probleme = InstallerPilote();
+            if (premiere) Widget.ReglerDemarrage(true, Exe);
+            CreerRaccourci();
+            using (RegistryKey r = Registry.LocalMachine.CreateSubKey(CleProgramme))
+            {
+                r.SetValue("DisplayName", "Moniteur PC");
+                r.SetValue("DisplayIcon", Exe);
+                r.SetValue("DisplayVersion", Application.ProductVersion);
+                r.SetValue("UninstallString", "\"" + Exe + "\" --desinstaller");
+                r.SetValue("NoModify", 1);
+                r.SetValue("NoRepair", 1);
+            }
+            if (probleme != null) MessageBox.Show(probleme, "Moniteur PC", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            Process.Start(new ProcessStartInfo(Exe) { UseShellExecute = false });
+            return 0;
+        }
+        catch (Exception e)
+        {
+            MessageBox.Show("L'installation a échoué : " + e.Message, "Moniteur PC", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+
+    // Renvoie null si tout va bien, sinon le message à afficher : le widget reste utilisable sans le pilote.
+    static string InstallerPilote()
+    {
+        using (RegistryKey r = Registry.LocalMachine.OpenSubKey(ClePilote)) if (r != null) return null;
+        string f = Path.Combine(Dossier, "PawnIO_setup.exe"); // dossier protégé : personne ne peut changer le fichier entre contrôle et lancement
+        try
+        {
+            System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls12;
+            using (System.Net.WebClient w = new System.Net.WebClient()) w.DownloadFile(UrlPilote, f);
+            using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+                if (BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(f))).Replace("-", "") != Sha256Pilote)
+                    return "Le pilote PawnIO téléchargé n'est pas celui attendu : il n'a pas été installé.";
+            using (Process p = Process.Start(new ProcessStartInfo(f, "-install -silent") { UseShellExecute = false }))
+            {
+                p.WaitForExit();
+                if (p.ExitCode == 3010) return "Redémarre le PC pour finir l'installation du pilote PawnIO.";
+                return p.ExitCode == 0 ? null : "Le pilote PawnIO n'a pas pu être installé (code " + p.ExitCode + ").";
+            }
+        }
+        catch (Exception e) { return "Le pilote PawnIO n'a pas pu être installé : " + e.Message; }
+        finally { File.Delete(f); }
+    }
+
+    static void CreerRaccourci()
+    {
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+        dynamic l = shell.CreateShortcut(Raccourci);
+        l.TargetPath = Exe;
+        l.Save();
+    }
+
+    public static int Desinstaller()
+    {
+        if (!Widget.Admin) return Relancer("--desinstaller") ? 0 : 1;
+        if (MessageBox.Show("Désinstaller Moniteur PC ?\n\nLe pilote PawnIO reste en place, car d'autres programmes peuvent s'en servir. "
+            + "Tu peux le retirer dans Paramètres, Applications.", "Moniteur PC", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 1;
+        FermerAutres();
+        Widget.ReglerDemarrage(false, Exe);
+        File.Delete(Raccourci);
+        Registry.LocalMachine.DeleteSubKeyTree(CleProgramme, false);
+        Registry.CurrentUser.DeleteSubKeyTree(Widget.CleReglages, false);
+        // Un programme ne peut pas supprimer son propre fichier : cmd s'en charge une fois celui-ci fermé.
+        Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            "/c ping -n 4 127.0.0.1 >nul & rd /s /q \"" + Dossier + "\"")
+            { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory });
+        return 0;
+    }
+
+    static void FermerAutres()
+    {
+        int moi = Process.GetCurrentProcess().Id;
+        List<int> pids = new List<int>();
+        for (IntPtr h = IntPtr.Zero; (h = FindWindowEx(IntPtr.Zero, h, null, "Moniteur PC")) != IntPtr.Zero; )
+        {
+            int pid;
+            GetWindowThreadProcessId(h, out pid);
+            if (pid == moi || pids.Contains(pid)) continue;
+            pids.Add(pid);
+            PostMessage(h, 0x10 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
+        }
+        foreach (int pid in pids)
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                    if (p.ProcessName.StartsWith("Moniteur", StringComparison.OrdinalIgnoreCase) && !p.WaitForExit(5000)) p.Kill();
+            }
+            catch (ArgumentException) { } // déjà fermé
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool DeleteFile(string nom);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr parent, IntPtr apres, string classe, string titre);
+    [DllImport("user32.dll")]
+    static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll")]
+    static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
 }

@@ -1,52 +1,30 @@
 # Moniteur PC
 
-Petit widget Windows qui affiche la charge et la température du processeur, des cartes graphiques et du SSD, plus la mémoire utilisée. Léger, sans installation.
+Petit widget Windows qui affiche la charge et la température du processeur, des cartes graphiques et du SSD, plus la mémoire utilisée.
 
-## Tutoriel
+## Installation
 
-Il faut Windows 10 ou 11 en 64 bits. Le compilateur est déjà fourni avec Windows.
+1. Télécharge **[Moniteur.exe](https://github.com/kevinhisoka/moniteur-pc/releases/download/v1.0.0-beta/Moniteur.exe)**.
+2. Lance-le, réponds **Oui**, puis accepte la demande de droits de Windows.
 
-### 1. Récupérer le projet
+C'est tout. Le widget s'affiche en haut à droite et revient à chaque démarrage.
 
-Sur cette page, clique sur **Code**, puis **Download ZIP**. Extrais le ZIP dans un dossier, par exemple `Documents\Moniteur`.
+Si Windows affiche « Windows a protégé votre ordinateur », clique sur **Informations complémentaires**, puis **Exécuter quand même** : le programme n'est pas signé.
 
-### 2. Ajouter la bibliothèque de capteurs
+Il faut Windows 10 ou 11 en 64 bits, et Internet pendant l'installation.
 
-1. Télécharge `LibreHardwareMonitor.zip` (version 0.9.6) sur [la page officielle](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.6) et extrais-le.
-2. Dans le dossier du projet, crée un dossier nommé `capteurs`.
-3. Copie dedans ces neuf fichiers :
-   - `LibreHardwareMonitorLib.dll`
-   - `RAMSPDToolkit-NDD.dll`
-   - `HidSharp.dll`
-   - `DiskInfoToolkit.dll`
-   - `BlackSharp.Core.dll`
-   - `System.Memory.dll`
-   - `System.Buffers.dll`
-   - `System.Numerics.Vectors.dll`
-   - `System.Runtime.CompilerServices.Unsafe.dll`
+### Ce que fait l'installation
 
-### 3. Créer le programme
+- Elle copie le programme dans `C:\Program Files\Moniteur PC`.
+- Elle télécharge le pilote [PawnIO](https://github.com/namazso/PawnIO.Setup/releases) depuis son site officiel, vérifie son empreinte, puis l'installe. C'est lui qui permet de lire les températures précises.
+- Elle ajoute un raccourci dans le menu Démarrer et lance le widget à chaque démarrage, avec les droits administrateur.
 
-Double-clique sur `compiler.cmd`. Le fichier `Moniteur.exe` apparaît dans le dossier.
+PawnIO accède directement au matériel : certains antivirus ou anti-triches de jeux peuvent le refuser. Dans ce cas, réponds **Non** au premier lancement : le widget marche sans rien installer, avec des mesures moins complètes.
 
-### 4. Utiliser le widget
+## Utilisation
 
-- Double-clique sur `Moniteur.exe`.
 - Glisse le widget pour le déplacer : il garde sa position.
-- Clic droit : premier plan, lancement au démarrage de Windows, quitter.
-
-Pour l'installer sur un autre PC, copie `Moniteur.exe` et le dossier `capteurs` ensemble.
-
-### 5. Si la température du processeur manque ou affiche « ~ »
-
-Le « ~ » indique une valeur approchée fournie par Windows. Pour une valeur précise :
-
-1. Place `Moniteur.exe` et `capteurs` dans `C:\Program Files\Moniteur`. Le widget tournera en administrateur : dans ce dossier, un autre programme sans droits ne peut pas remplacer ses fichiers.
-2. Installe le pilote [PawnIO](https://github.com/namazso/PawnIO.Setup/releases). Il accède directement au matériel : certains antivirus ou anti-triches peuvent le refuser.
-3. Lance le widget, puis clic droit, **Relancer en administrateur (température précise)**.
-4. Coche ensuite **Lancer au démarrage de Windows** pour garder ce mode à chaque démarrage.
-
-## Que signifie l'affichage ?
+- Clic droit : premier plan, lancement au démarrage, installer ou désinstaller, quitter.
 
 | Affichage | Sens |
 |---|---|
@@ -56,16 +34,24 @@ Le « ~ » indique une valeur approchée fournie par Windows. Pour une valeur pr
 | `veille` | la carte NVIDIA est endormie |
 | orange, puis rouge | composant chaud, puis très chaud |
 
-La ligne « GPU intégré » n'apparaît que pour les processeurs AMD avec puce graphique intégrée. Seul le premier disque est lu.
+- **GPU intégré :** la ligne n'apparaît que pour les processeurs AMD avec puce graphique intégrée.
+- **RAM :** la température demande des barrettes équipées d'un capteur, presque toujours en DDR5, parfois en DDR4.
+- **SSD :** seul le premier disque est lu.
 
-## Dépannage
+## Désinstallation
 
-Dans un terminal ouvert dans le dossier, cette commande affiche les mesures lues :
+Clic droit sur le widget, **Désinstaller…**, ou bien Paramètres de Windows, Applications. Le pilote PawnIO se retire séparément, au même endroit.
 
-```
-cmd /c "Moniteur.exe --test | more"
-```
+## Compiler soi-même
 
-## Licences
+Le compilateur est déjà fourni avec Windows.
 
-LibreHardwareMonitor est distribué sous licence MPL 2.0. Ses fichiers ne sont pas inclus dans ce dépôt.
+1. Télécharge ce projet (**Code**, **Download ZIP**) et `LibreHardwareMonitor.zip` 0.9.6 sur [sa page officielle](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.6).
+2. Dans le dossier du projet, crée un dossier `capteurs` et copies-y ces fichiers : `LibreHardwareMonitorLib.dll`, `RAMSPDToolkit-NDD.dll`, `HidSharp.dll`, `DiskInfoToolkit.dll`, `BlackSharp.Core.dll`, `System.Memory.dll`, `System.Buffers.dll`, `System.Numerics.Vectors.dll`, `System.Runtime.CompilerServices.Unsafe.dll`.
+3. Lance `compiler.cmd`.
+
+Autocontrôle : `cmd /c "Moniteur.exe --test | more"`
+
+## Licences des composants
+
+Voir [LICENCES-TIERS.md](LICENCES-TIERS.md).
